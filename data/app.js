@@ -1,4 +1,6 @@
 const sheetEl = document.getElementById("sheet");
+const sheetTabs = document.getElementById("sheetTabs");
+const addSheetBtn = document.getElementById("addSheetBtn");
 const workbookName = document.getElementById("workbookName");
 const newBtn = document.getElementById("newBtn");
 const saveMwbBtn = document.getElementById("saveMwbBtn");
@@ -21,11 +23,101 @@ const clearFmtBtn = document.getElementById("clearFmtBtn");
 const toast = document.getElementById("toast");
 const selectionInfo = document.getElementById("selectionInfo");
 
+const MAX_FEUILLE_LIGNES = 1000;
+const MAX_FEUILLE_COLONNES = 100;
+
+let sheets = [{ name: "Sheet1", rows: 26, cols: 12, data: creerGrille(26, 12) }];
+let activeSheet = 0;
 let rows = 26;
 let cols = 12;
-let data = Array(rows).fill().map(() => Array(cols).fill({ value: "", formula: "", bold: false, italic: false, underline: false, align: "left" }));
+let data = sheets[0].data;
 let selected = { r: 0, c: 0 };
 let selectionRange = null;
+
+function celluleVide() {
+    return { value: "", formula: "", bold: false, italic: false, underline: false, align: "left" };
+}
+
+function creerGrille(r, c) {
+    return Array(r).fill().map(() => Array(c).fill().map(() => celluleVide()));
+}
+
+function normaliserCellule(src) {
+    const s = src && typeof src === "object" ? src : {};
+    const align = s.align === "center" || s.align === "right" ? s.align : "left";
+    return {
+        value: s.value === undefined || s.value === null ? "" : String(s.value),
+        formula: typeof s.formula === "string" ? s.formula : "",
+        bold: !!s.bold,
+        italic: !!s.italic,
+        underline: !!s.underline,
+        align
+    };
+}
+
+function nomFeuilleUnique(nom, index, utilises) {
+    const base = String(nom || "").trim().slice(0, 80) || ("Sheet" + (index + 1));
+    let candidat = base;
+    let n = 2;
+    while (utilises.has(candidat.toLowerCase())) {
+        candidat = base + " (" + n + ")";
+        n++;
+    }
+    utilises.add(candidat.toLowerCase());
+    return candidat;
+}
+
+function normaliserFeuille(src, index, utilises) {
+    const s = src && typeof src === "object" ? src : {};
+    const r = Math.max(1, Math.min(MAX_FEUILLE_LIGNES, parseInt(s.rows, 10) || 26));
+    const c = Math.max(1, Math.min(MAX_FEUILLE_COLONNES, parseInt(s.cols, 10) || 12));
+    const source = Array.isArray(s.data) ? s.data : [];
+    const grid = Array(r).fill().map((_, ri) => Array(c).fill().map((__, ci) => {
+        const ligne = source[ri];
+        return normaliserCellule(Array.isArray(ligne) ? ligne[ci] : null);
+    }));
+    return { name: nomFeuilleUnique(s.name || ("Sheet" + (index + 1)), index, utilises), rows: r, cols: c, data: grid };
+}
+
+function chargerFeuilleActive() {
+    const feuille = sheets[activeSheet];
+    if (!feuille) return;
+    rows = feuille.rows;
+    cols = feuille.cols;
+    data = feuille.data;
+}
+
+function ecrireFeuilleActive() {
+    const feuille = sheets[activeSheet];
+    if (!feuille) return;
+    feuille.rows = rows;
+    feuille.cols = cols;
+    feuille.data = data;
+}
+
+function chargerClasseur(payload, fallbackName) {
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+        throw new Error("Classeur invalide");
+    }
+    let sourceSheets = null;
+    if (Array.isArray(payload.sheets) && payload.sheets.length > 0) {
+        sourceSheets = payload.sheets;
+    } else if (Array.isArray(payload.data) || payload.rows || payload.cols) {
+        sourceSheets = [payload];
+    }
+    if (!sourceSheets) throw new Error("Classeur vide");
+    const utilises = new Set();
+    sheets = sourceSheets.map((s, i) => normaliserFeuille(s, i, utilises));
+    activeSheet = Math.max(0, Math.min(sheets.length - 1, parseInt(payload.active, 10) || 0));
+    const nom = String(payload.name || fallbackName || "Untitled workbook").replace(/\.(mwb|xlsx|xlsm|xls|ods)$/i, "");
+    workbookName.value = nom || "Untitled workbook";
+    chargerFeuilleActive();
+    selected = { r: 0, c: 0 };
+    renderTabs();
+    render();
+    selectCell(0, 0);
+    return true;
+}
 
 function colName(i) {
     let result = "";
@@ -42,6 +134,32 @@ function showToast(msg) {
     toast.textContent = msg;
     toast.classList.add("show");
     setTimeout(() => toast.classList.remove("show"), 1400);
+}
+
+function renderTabs() {
+    if (!sheetTabs) return;
+    sheetTabs.innerHTML = "";
+    sheets.forEach((feuille, index) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "sheet-tab" + (index === activeSheet ? " active" : "");
+        btn.textContent = feuille.name;
+        btn.title = feuille.name;
+        btn.addEventListener("click", () => activerFeuille(index));
+        sheetTabs.appendChild(btn);
+    });
+}
+
+function activerFeuille(index) {
+    const cible = Math.max(0, Math.min(sheets.length - 1, index));
+    if (cible === activeSheet) return;
+    ecrireFeuilleActive();
+    activeSheet = cible;
+    chargerFeuilleActive();
+    selected = { r: 0, c: 0 };
+    renderTabs();
+    render();
+    selectCell(0, 0);
 }
 
 function render() {
@@ -95,6 +213,9 @@ function displayValue(r, c) {
     const cell = data[r][c];
     if (cell.formula && cell.formula.startsWith("=")) {
         const res = evalFormula(cell.formula, r, c);
+        if (res === "#ERR" && cell.value !== "" && cell.value !== undefined && cell.value !== null) {
+            return cell.value;
+        }
         return res === undefined || res === null ? "" : res;
     }
     return cell.value || "";
@@ -102,6 +223,7 @@ function displayValue(r, c) {
 
 function evalFormula(formula, sr, sc) {
     try {
+        if (formula.indexOf("!") !== -1) return "#ERR";
         let expr = formula.slice(1);
         expr = expr.replace(/\bSUM\(([^()]+)\)/gi, (_, range) => sumRange(range, sr, sc));
         expr = expr.replace(/\bAVERAGE\(([^()]+)\)/gi, (_, range) => avgRange(range, sr, sc));
@@ -117,6 +239,7 @@ function evalFormula(formula, sr, sc) {
             const num = parseFloat(cell.value);
             return isNaN(num) ? 0 : num;
         });
+        if (!/^[0-9+\-*/().,%\s^]+$/.test(expr)) return "#ERR";
         const result = Function('"use strict"; return (' + expr + ')')();
         if (typeof result === "number" && isNaN(result)) return "#ERR";
         return result;
@@ -283,7 +406,7 @@ avgBtn.addEventListener("click", () => {
 
 addRowBtn.addEventListener("click", () => {
     rows++;
-    data.push(Array(cols).fill().map(() => ({ value: "", formula: "", bold: false, italic: false, underline: false, align: "left" })));
+    data.push(Array(cols).fill().map(() => celluleVide()));
     render();
     showToast("Row added");
 });
@@ -291,7 +414,7 @@ addRowBtn.addEventListener("click", () => {
 addColBtn.addEventListener("click", () => {
     cols++;
     for (let r = 0; r < rows; r++) {
-        data[r].push({ value: "", formula: "", bold: false, italic: false, underline: false, align: "left" });
+        data[r].push(celluleVide());
     }
     render();
     showToast("Column added");
@@ -315,29 +438,65 @@ delColBtn.addEventListener("click", () => {
     showToast("Last column removed");
 });
 
+if (addSheetBtn) {
+    addSheetBtn.addEventListener("click", () => {
+        ecrireFeuilleActive();
+        const utilises = new Set(sheets.map((f) => f.name.toLowerCase()));
+        let n = sheets.length + 1;
+        let nom = "Sheet" + n;
+        while (utilises.has(nom.toLowerCase())) {
+            n++;
+            nom = "Sheet" + n;
+        }
+        sheets.push({ name: nom, rows: 26, cols: 12, data: creerGrille(26, 12) });
+        activeSheet = sheets.length - 1;
+        chargerFeuilleActive();
+        selected = { r: 0, c: 0 };
+        renderTabs();
+        render();
+        selectCell(0, 0);
+        showToast("Sheet added");
+    });
+}
+
 newBtn.addEventListener("click", () => {
     if (confirm("New workbook? Unsaved content will be lost.")) {
-        rows = 26; cols = 12;
-        data = Array(rows).fill().map(() => Array(cols).fill({ value: "", formula: "", bold: false, italic: false, underline: false, align: "left" }));
+        sheets = [{ name: "Sheet1", rows: 26, cols: 12, data: creerGrille(26, 12) }];
+        activeSheet = 0;
+        chargerFeuilleActive();
         workbookName.value = "Untitled workbook";
         selected = { r: 0, c: 0 };
+        renderTabs();
         render();
+        selectCell(0, 0);
         showToast("New workbook created");
     }
 });
 
 saveMwbBtn.addEventListener("click", () => {
-    const payload = {
-        version: 1,
-        name: workbookName.value || "Untitled workbook",
-        rows,
-        cols,
-        data
-    };
+    ecrireFeuilleActive();
+    const nom = workbookName.value || "Untitled workbook";
+    let payload;
+    if (sheets.length === 1) {
+        const feuille = sheets[0];
+        payload = { version: 1, name: nom, rows: feuille.rows, cols: feuille.cols, data: feuille.data };
+    } else {
+        payload = {
+            version: 2,
+            name: nom,
+            active: activeSheet,
+            sheets: sheets.map((feuille) => ({
+                name: feuille.name,
+                rows: feuille.rows,
+                cols: feuille.cols,
+                data: feuille.data
+            }))
+        };
+    }
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    const safe = (payload.name).replace(/[^a-z0-9\u00C0-\u017F]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "marian-space-data";
+    const safe = (nom).replace(/[^a-z0-9\u00C0-\u017F]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase() || "marian-space-data";
     a.href = url;
     a.download = safe + ".mwb";
     document.body.appendChild(a);
@@ -359,15 +518,7 @@ mwbInput.addEventListener("change", (e) => {
     reader.onload = (ev) => {
         try {
             const payload = JSON.parse(ev.target.result);
-            rows = payload.rows || 26;
-            cols = payload.cols || 12;
-            data = Array(rows).fill().map((_, r) => Array(cols).fill().map((__, c) => {
-                const src = payload.data && payload.data[r] && payload.data[r][c] ? payload.data[r][c] : {};
-                return { value: src.value || "", formula: src.formula || "", bold: !!src.bold, italic: !!src.italic, underline: !!src.underline, align: src.align || "left" };
-            }));
-            workbookName.value = payload.name || file.name.replace(/\.mwb$/i, "");
-            selected = { r: 0, c: 0 };
-            render();
+            chargerClasseur(payload, file.name.replace(/\.mwb$/i, ""));
             showToast(".mwb file loaded");
         } catch (err) {
             console.error(err);
@@ -406,8 +557,54 @@ exportCsvBtn.addEventListener("click", () => {
 printBtn.addEventListener("click", () => window.print());
 
 function updateSelectionInfo() {
-    selectionInfo.textContent = colName(selected.c) + (selected.r + 1) + " selected";
+    const suffixe = sheets.length > 1 && sheets[activeSheet] ? " — " + sheets[activeSheet].name : "";
+    selectionInfo.textContent = colName(selected.c) + (selected.r + 1) + " selected" + suffixe;
 }
 
+// ── GiveCloud integration: receive a workbook via postMessage ──
+function annoncerPretGiveCloud() {
+    if (!window.opener || window.opener.closed) return;
+    try {
+        window.opener.postMessage({
+            type: "marian-space:ready",
+            app: "data",
+            version: 1
+        }, "*");
+    } catch (error) {
+        console.error(error);
+    }
+}
+
+window.addEventListener("message", (event) => {
+    if (!window.opener || event.source !== window.opener) return;
+    const donnees = event.data;
+    if (!donnees || typeof donnees !== "object") return;
+    if (donnees.type !== "givecloud:open-data") return;
+    if (donnees.app && donnees.app !== "data") return;
+    let ok = false;
+    const nom = typeof donnees.name === "string" ? donnees.name : "";
+    try {
+        chargerClasseur(donnees.workbook || {}, nom.replace(/\.[^/.]+$/, ""));
+        showToast(`Opened "${nom || workbookName.value}"`);
+        ok = true;
+    } catch (error) {
+        console.error(error);
+        showToast("Invalid workbook");
+    }
+    try {
+        window.opener.postMessage({
+            type: "marian-space:data-loaded",
+            app: "data",
+            ok,
+            name: nom,
+            error: ok ? "" : "Classeur invalide"
+        }, event.origin && event.origin !== "null" ? event.origin : "*");
+    } catch (error) {
+        console.error(error);
+    }
+});
+
+renderTabs();
 render();
 selectCell(0, 0);
+annoncerPretGiveCloud();

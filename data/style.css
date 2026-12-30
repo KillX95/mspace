@@ -253,6 +253,68 @@ body {
 .sheet td.align-center { text-align: center; }
 .sheet td.align-right { text-align: right; }
 
+.sheet-tabs-bar {
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 4px 8px;
+    overflow-x: auto;
+    flex-shrink: 0;
+}
+
+.sheet-tabs {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.sheet-tab {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--text-secondary);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.sheet-tab:hover {
+    background: var(--header-hover);
+    color: var(--text-primary);
+}
+
+.sheet-tab.active {
+    background: rgba(22, 163, 74, 0.14);
+    border-color: var(--border-strong);
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.sheet-add-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-secondary);
+    width: 26px;
+    height: 26px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 6px;
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
+.sheet-add-btn:hover {
+    background: var(--header-hover);
+    color: var(--text-primary);
+}
+
 .status-bar {
     background: var(--surface);
     border-top: 1px solid var(--border);
@@ -286,7 +348,7 @@ body {
 
 @media print {
     body { overflow: visible; }
-    .app-header, .formula-bar, .toolbar, .status-bar { display: none !important; }
+    .app-header, .formula-bar, .toolbar, .sheet-tabs-bar, .status-bar { display: none !important; }
     .sheet-container { overflow: visible; }
     .sheet { width: 100%; }
 }

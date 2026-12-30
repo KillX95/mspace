@@ -263,5 +263,153 @@ document.addEventListener("keydown", (event) => {
     }
 });
 
+// ── GiveCloud integration: receive a document via postMessage ──
+const WRITER_BALISES = new Set([
+    "P", "DIV", "BR", "STRONG", "B", "EM", "I", "U", "S", "STRIKE",
+    "H1", "H2", "H3", "H4", "H5", "H6", "UL", "OL", "LI",
+    "BLOCKQUOTE", "PRE", "CODE", "SPAN", "A", "SUP", "SUB", "HR",
+    "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TH", "TD"
+]);
+const WRITER_BALISES_RETIREES = new Set([
+    "SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "SVG", "MATH",
+    "TEMPLATE", "NOSCRIPT", "FORM", "INPUT", "BUTTON", "TEXTAREA",
+    "SELECT", "OPTION", "META", "LINK", "BASE", "FRAME", "FRAMESET"
+]);
+const WRITER_STYLES_AUTORISES = new Set([
+    "font-weight", "font-style", "text-decoration", "text-align",
+    "margin-left", "padding-left", "color", "background-color"
+]);
+
+function filtrerStyleWriter(style) {
+    const morceaux = [];
+    String(style || "").split(";").forEach((declaration) => {
+        const i = declaration.indexOf(":");
+        if (i === -1) return;
+        const prop = declaration.slice(0, i).trim().toLowerCase();
+        const val = declaration.slice(i + 1).trim();
+        if (!WRITER_STYLES_AUTORISES.has(prop)) return;
+        if (!val || val.length > 120) return;
+        if (/url\s*\(|expression\s*\(|javascript:|@import|behavior\s*:|-moz-binding/i.test(val)) return;
+        if (!/^[#(),.%\w\s+-]+$/.test(val)) return;
+        morceaux.push(prop + ": " + val);
+    });
+    return morceaux.join("; ");
+}
+
+function urlLienSure(url) {
+    const v = String(url || "").trim();
+    return /^(https?:\/\/|mailto:)/i.test(v) ? v : "";
+}
+
+function nettoyerHtmlWriter(html) {
+    const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
+    const body = doc.body;
+    if (!body) return "";
+
+    function traiter(parent) {
+        Array.prototype.slice.call(parent.childNodes || []).forEach((noeud) => {
+            if (noeud.nodeType === 3) return;
+            if (noeud.nodeType !== 1) {
+                parent.removeChild(noeud);
+                return;
+            }
+            const tag = noeud.tagName.toUpperCase();
+            if (WRITER_BALISES_RETIREES.has(tag)) {
+                parent.removeChild(noeud);
+                return;
+            }
+            traiter(noeud);
+            if (!WRITER_BALISES.has(tag)) {
+                while (noeud.firstChild) parent.insertBefore(noeud.firstChild, noeud);
+                parent.removeChild(noeud);
+                return;
+            }
+            Array.prototype.slice.call(noeud.attributes || []).forEach((attr) => {
+                const nom = attr.name.toLowerCase();
+                if (nom === "style") {
+                    const propre = filtrerStyleWriter(attr.value);
+                    if (propre) noeud.setAttribute("style", propre);
+                    else noeud.removeAttribute("style");
+                    return;
+                }
+                if (tag === "A" && nom === "href") {
+                    const sure = urlLienSure(attr.value);
+                    if (sure) noeud.setAttribute("href", sure);
+                    else noeud.removeAttribute("href");
+                    return;
+                }
+                if ((tag === "TD" || tag === "TH") && (nom === "colspan" || nom === "rowspan")) {
+                    const n = parseInt(attr.value, 10);
+                    if (Number.isFinite(n) && n > 1) noeud.setAttribute(nom, String(Math.min(n, 100)));
+                    else noeud.removeAttribute(nom);
+                    return;
+                }
+                noeud.removeAttribute(attr.name);
+            });
+            if (tag === "A") {
+                if (!noeud.getAttribute("href")) {
+                    while (noeud.firstChild) parent.insertBefore(noeud.firstChild, noeud);
+                    parent.removeChild(noeud);
+                    return;
+                }
+                noeud.setAttribute("target", "_blank");
+                noeud.setAttribute("rel", "noopener noreferrer");
+            }
+        });
+    }
+
+    traiter(body);
+    return body.innerHTML;
+}
+
+function chargerDocumentGiveCloud(donnees) {
+    if (!donnees || typeof donnees !== "object") return false;
+    const html = typeof donnees.html === "string" ? donnees.html : "";
+    const nom = typeof donnees.name === "string" ? donnees.name : "";
+    const titreBrut = typeof donnees.title === "string" && donnees.title.trim()
+        ? donnees.title.trim()
+        : nom.replace(/\.[^/.]+$/, "");
+    docTitle.value = titreBrut || "Untitled document";
+    editor.innerHTML = nettoyerHtmlWriter(html);
+    updateCounts();
+    editor.focus();
+    showToast(`Opened "${nom || titreBrut || "document"}"`);
+    return true;
+}
+
+function annoncerPretGiveCloud() {
+    if (!window.opener || window.opener.closed) return;
+    try {
+        window.opener.postMessage({
+            type: "marian-space:ready",
+            app: "writer",
+            version: 1
+        }, "*");
+    } catch (error) {
+        console.error(error);
+    }
+}
+
+window.addEventListener("message", (event) => {
+    if (!window.opener || event.source !== window.opener) return;
+    const data = event.data;
+    if (!data || typeof data !== "object") return;
+    if (data.type !== "givecloud:open-document") return;
+    if (data.app && data.app !== "writer") return;
+    const ok = chargerDocumentGiveCloud(data);
+    try {
+        window.opener.postMessage({
+            type: "marian-space:document-loaded",
+            app: "writer",
+            ok,
+            name: typeof data.name === "string" ? data.name : "",
+            error: ok ? "" : "Document invalide"
+        }, event.origin && event.origin !== "null" ? event.origin : "*");
+    } catch (error) {
+        console.error(error);
+    }
+});
+
 updateCounts();
 editor.focus();
+annoncerPretGiveCloud();
